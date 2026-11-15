@@ -61,7 +61,7 @@ Or... u can use soft link, belike:
 git clone https://github.com/Annaler/anmail && cd anmail
 chmod +x anmail
 ln -s "$(pwd)/anmail" ~/.local/bin/ama
-#Us any name u like here  ^^^
+#Use any name u like here          ^^^
 ```
 
 By the way, just by `git pull`, u can update the script.
