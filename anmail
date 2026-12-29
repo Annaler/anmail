@@ -3,104 +3,118 @@
 # SPDX-License-Identifier: MPL-2.0
 set -euo pipefail
 
-
+ME="$(basename "$0")"
 # Tips
 usage(){
-    cat <<'EOF'
-pls: anmail <command> [option]
+    cat <<EOF
+pls: $ME <command> [options]
 
 Commands:
-    send <To> [Subject]    compose & send an email via himalaya
-    list [options]         list mails via himalaya 
-    read <ID> [options]    read mails via himalaya 
-    show                   list accounts
-    use [tag]          switch default account to use
+    send <To> [Subject] [options]
+                         compose & send an email via himalaya
+    list [options]       list mails via himalaya 
+    read <ID> [options]  read mails via himalaya 
+    show                 list accounts
+    use [tag]            switch default account to use
 
 Global options:
-    -t, --tag <tag>        provisonally use account tagged as <tag>
-    -h, --help             get some info
+    -t, --tag <tag>      provisonally use account tagged as <tag>
+    -h, --help           get some info
 
-Options:
-    -v, --version          get version of anmail
+options:
+    -v, --version        get version of anmail
 
 Environment:
-    VISUAL                 editor (takes precedence, default: EDITOR)
-    EDITOR                 editor to compose the body of a mail(default: nvim)
-    HIMALAYA_CONFIG        override path to himalaya config (for testing)
+    VISUAL               editor (takes precedence, default: EDITOR)
+    EDITOR               editor to compose the body of a mail(default: nvim)
 
 Requires:
-    bash        needed version 3.0+
-    himalaya    https://github.com/pimalaya/himalaya
-    nvim (or editor)    https://neovim.io
+    bash                 needed version 3.2+
+    himalaya             2.1+, https://github.com/pimalaya/himalaya
+    nvim (or editor)     https://neovim.io
 
-Run 'anmail <command> --help' for sub-help of command.
+Run '$ME <command> --help' for sub-help of command.
 EOF
 }
 brief(){
-    cat <<'EOF'
+    cat <<EOF
 anmail: A thin wrapper around himalaya.
         Dev-ed for fun, for my convenience, by Annaler.
-Try 'anmail --help'
+Try '$ME --help'
 EOF
 }
 version(){
-    cat <<'EOF'
-anmail version 0.3.4 (2026-11-01)
+    cat <<EOF
+anmail: version 0.3.5 (2026-12-29)
 repo: https://github.com/Annaler/anmail
 EOF
 }
 usage_show(){
-    cat <<'EOF'
-anmail show
+    cat <<EOF
+$ME show
 
 List accounts configured in himalaya.
 
-Reads from: ~/.config/himalaya/config.toml (or $HIMALAYA_CONFIG)
-The '*' marks the tag selected by 'anmail use'.
+Reads from: ~/.config/himalaya/config.toml
+The '*' marks the account currently in effect:
+    the tag from 'use',
+    or himalaya's default account when unset/invalid.
+ps: 'default = true' needed
 
 Add or edit accounts in himalaya's config. anmail never writes that file.
 EOF
 }
 usage_send(){
-    cat <<'EOF'
-anmail send <To> [Subject]
+    cat <<EOF
+$ME send <To> [Subject] [options]
 
-compose a mail in $EDITOR and send it via himalaya.
+compose a mail in \$EDITOR and send it via himalaya (message compose)
 
 Arguments:
-    <To>             recipient address
-    [Subject]        optional subject
+    <To>                recipient address
+    [Subject]           optional subject
+
+[options]:
+    -f <path>...        send mail with <path> ,almost '--attach'
+options from himalaya:
+    --attach <path>     what2say: attachment file (repeatable)
+    --body <text>       inline body (no editor call)
+    --body-file <path>  get body from file
+    --cc, --bcc, --from, -s, --signature, --signature-file, --save <val>,
+    --no-save           and other options (--no-save need himalaya 2.2.1+)
+    --<key>=<val>       any himalaya compose flag in = from passes through
+    -- <arg>...        *optional: pass all args verbatim to compose but '-t'
 
 Environment:
-    VISUAL           editor (takes precedence, default: EDITOR)
-    EDITOR           editor to compose the body (default: nvim)
+    VISUAL              editor (takes precedence, default: EDITOR)
+    EDITOR              editor to compose the body (default: nvim)
 
     Must be a single executable path, arguments are not supported.
     Vim series get 'set ft=mail' for mail syntax highlighting.
 
 Account:
-    -t / --tag <tag> picks the account.
-    Otherwise the tag selected by 'anmail use' is used.
+    -t / --tag <tag>    picks the account.
+    Otherwise the tag selected by '$ME use' is used.
     Otherwise himalaya's own default is used.
 EOF
 }
 usage_use(){
-    cat <<'EOF'
-anmail use [account]
+    cat <<EOF
+$ME use [tag]
 
 Show or switch the account used when '-t / --tag' is not given.
 
 Forms:
-    anmail use             show current account
-    anmail use <tag>       select account tagged as <tag>
+    $ME use             show current account
+    $ME use <tag>       select account tagged as <tag>
 
 Behavior:
     The selected tag is stored in
-        ${XDG_STATE_HOME:-~/.local/state}/anmail/current
+        \${XDG_STATE_HOME:-~/.local/state}/anmail/current
     It only affects anmail; himalaya's config is untouched.
 
-    If no account is selected, anmail falls back to the first account
-    in himalaya's config (or lets himalaya use its own default).
+    If no account is selected (or the selected one no longer exists),
+    himalaya's own default account is used.
 EOF
 }
 
@@ -127,7 +141,6 @@ new_tmp(){
 himalaya_config_path(){
     local path
     for path in \
-        "${HIMALAYA_CONFIG:-}" \
         "${XDG_CONFIG_HOME:-$HOME/.config}/himalaya/config.toml" \
         "$HOME/.config/himalaya/config.toml" \
         "$HOME/.himalayarc"
@@ -149,10 +162,56 @@ parse_header(){
         printf '%s' "${BASH_REMATCH[1]}"
     elif [[ "$sss" =~ ^[A-Za-z0-9_-]+$ ]]; then
         printf '%s' "$sss"
+    elif [[ "$sss" =~ ^\'([^\']*)\'$ ]]; then
+        printf '%s' "${BASH_REMATCH[1]}"
     else
         return 1
     fi
 }
+
+toml_kv(){
+    local line="$1" keyre="$2" re
+    re="^[[:space:]]*(${keyre})[[:space:]]*=[[:space:]]*\"([^\"]*)\"[[:space:]]*(#.*)?$"
+    if [[ "$line" =~ $re ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"; return 0
+    fi
+    re="^[[:space:]]*(${keyre})[[:space:]]*=[[:space:]]*'([^']*)'[[:space:]]*(#.*)?$"
+    if [[ "$line" =~ $re ]]; then
+        printf '%s' "${BASH_REMATCH[2]}"; return 0
+    fi
+    return 1
+
+}
+
+himalaya_default_tag(){
+    local config
+    config="$(himalaya_config_path)" || return 1
+
+    local line tag cur_tag=""
+    while IFS= read -r line; do
+        line="${line%%#*}"
+
+        if tag="$(parse_header "$line")"; then
+            cur_tag="$tag"
+            continue
+        fi
+
+        # leave top if other[] like [accouns.me.imap]
+        if [[ "$line" =~ ^[[:space:]]*\[ ]]; then
+            cur_tag=""
+            continue
+        fi
+
+        [[ -n "$cur_tag" ]] || continue
+
+        if [[ "$line" =~ ^[[:space:]]*default[[:space:]]*=[[:space:]]*true[[:space:]]*$ ]]; then
+            printf '%s' "$cur_tag"
+            return 0
+        fi
+    done < "$config"
+    return 1
+}
+
 himalaya_accounts_header_from(){
     local tmpname="$1"
     local config
@@ -172,10 +231,11 @@ himalaya_accounts_header_from(){
 
         [[ "$in_account" -eq 1 ]] || continue
 
-        if [[ "$line" =~ ^[[:space:]]*(email|from)[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*$ ]]; then
-            email="${BASH_REMATCH[2]}"
-        elif [[ "$line" =~ ^[[:space:]]*(display-name|from-name)[[:space:]]*=[[:space:]]*\"(.*)\"[[:space:]]*$ ]]; then
-            name="${BASH_REMATCH[2]}"
+        local val
+        if val="$(toml_kv "$line" 'email|from')"; then
+            email="$val"
+        elif val="$(toml_kv "$line" 'display-name|from-name')"; then
+            name="$val"
         fi
     done < "$config"
 
@@ -188,7 +248,12 @@ himalaya_accounts_header_from(){
     fi
 }
 account_exists(){
-    himalaya_accounts_header_from "$1" >/dev/null 2>&1
+    # himalaya_accounts_header_from "$1" >/dev/null 2>&1
+    local t
+    while IFS= read -r t; do
+        [[ "$t" == "$1" ]] && return 0
+    done < <(himalaya_account_tags)
+    return 1
 }
 himalaya_account_tags(){
     local config
@@ -218,13 +283,11 @@ state_write(){
     printf '%s\n' "$1" > "$file"
 }
 resolve_account(){
-    local current first
-    if current="$(state_read)"; then
+    local current
+    if current="$(state_read)" && account_exists "$current"; then
         printf '%s' "$current"; return 0
     fi
-    first="$(himalaya_account_tags | head -n1)" || true
-    [[ -n "$first" ]] && { printf '%s' "$first"; return 0; }
-    return 1
+    return 1 # if null, TAG="", himalaya go go
 }
 
 # Function
@@ -238,49 +301,133 @@ cmd_send(){
 
     #header
     if [[ $# -eq 0 ]]; then
-        echo "pls: mail send <To> ([Subject])" >&2
+        echo "pls: $ME send <To> ([Subject]) [-f <files>] [--body <text>]" >&2
         exit 1
     fi
+
     local TO="$1"
-    local SUBJECT="${2:-}"
-
-    new_tmp BODY
-
-    #nvim(or user's EDITOR) body
-    if [[ -z "${VISUAL:-}" && -z "${EDITOR}" ]]; then
-        echo "anmail: no EDITOR set, using nvim." >&2
-    fi
-        #just using any editor u want
-    local editor="${VISUAL:-${EDITOR:-nvim}}"
-    local editor_name
-    editor_name="$(basename "$editor")"
-    local -a editor_args=()
-    case "$editor_name" in
-        vim|nvim|gvim|mvim)
-            editor_args+=(-c 'set ft=mail')
-            ;;
-    esac
-    "$editor" "${editor_args[@]}" "$BODY"
-
-    #check text
-    if ! grep -q '[^[:space:]]' "$BODY"; then
-        echo "why send empty" >&2
-        exit 1
+    shift
+    local SUBJECT=""
+    if [[ $# -gt 0 ]]; then
+        case "$1" in
+            -*) ;;
+            *) SUBJECT="$1"; shift; ;;
+        esac
     fi
 
-    #compose
-    {
-        printf 'From: %s\n' "$FROM"
-        printf 'To: %s\n' "$TO"
-        #Subject can be none
-        if [[ -n "$SUBJECT" ]]; then
-            printf 'Subject: %s\n' "$SUBJECT"
+    local -a files=() passthrough=()
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            -f|--attach)
+                shift
+                [[ $# -gt 0 ]] || \
+                    { echo "anmail: may -f/--attach <path>" >&2; exit 1; }
+                while [[ $# -gt 0 ]]; do
+                    case "$1" in
+                        -*) [[ -f "$1" ]] || break ;;
+                    esac
+                    files+=("$1")
+                    shift
+                done
+                ;;
+            -f=*|--attach=*)
+                files+=("${1#*=}")
+                shift
+                ;;
+            --body|--body-file|-s|--subject|--cc|--bcc|--from|--signature|--signature-file|--save)
+                if [[ $# -lt 2 ]]; then
+                    echo "anmail: option '$1' Requires a value" >&2
+                    exit 1
+                fi
+                passthrough+=("$1" "$2")
+                shift 2
+                ;;
+            --no-save)
+                passthrough+=("$1")
+                shift
+                ;;
+            --)
+                shift
+                while [[ $# -gt 0 ]]; do
+                    passthrough+=("$1")
+                    shift
+                done
+                ;;
+            -h|--help)
+                usage_send
+                return 0
+                ;;
+            --*=*)
+                passthrough+=("$1")
+                shift
+                ;;
+            *)
+                echo "anmail: unknown option '$1'" >&2
+                echo "        put unlisted himalaya flags after -- or use --opt=val" >&2
+                exit 1
+                ;;
+        esac
+    done
+
+    # check attached file path
+    for f in "${files[@]+"${files[@]}"}"; do
+        if [[ ! -f "$f" ]]; then
+            echo "anmail: attachment not found: '$f'" >&2
+            exit 1
         fi
-        printf '\n'
-        cat "$BODY"
-    } | himalaya ${TAG:+--account "$TAG"} message send
-    
-    rm -f "$BODY" # sometimes, trap will not work 
+    done
+
+    local BODY=""
+    local cust_body=0 cust_subj=0
+    for p in "${passthrough[@]+"${passthrough[@]}"}"; do
+        case "$p" in
+            --body|--body=*|--body-file|--body-file=*) cust_body=1 ;;
+            -s|--subject|--subject=*) cust_subj=1 ;;
+        esac
+    done
+
+    if [[ "$cust_body" -eq 0 ]]; then
+        new_tmp BODY
+        #nvim(or user's EDITOR) body
+        if [[ -z "${VISUAL:-}" && -z "${EDITOR:-}" ]]; then
+            echo "anmail: no EDITOR set, using nvim." >&2
+        fi
+        #just using any editor u want
+        local editor="${VISUAL:-${EDITOR:-nvim}}"
+        local editor_name
+        editor_name="$(basename "$editor")"
+        local -a editor_args=()
+        case "$editor_name" in
+            vim|nvim|gvim|mvim)
+                editor_args+=(-c 'set ft=mail')
+                ;;
+        esac
+        # "${editor_args[@]}"->. ,4.3+ -> 3.2 
+        "$editor" "${editor_args[@]+"${editor_args[@]}"}" "$BODY"
+        #check text
+        if ! grep -q '[^[:space:]]' "$BODY"; then
+            echo "why send empty" >&2
+            exit 1
+        fi
+    fi
+
+    #compose(with native --attach (multipart MIME built by himalaya
+    local -a comp_args
+    comp_args=(message compose --to "$TO")
+    [[ -n "$BODY" ]] && comp_args+=(--body-file "$BODY")
+    [[ -n "$SUBJECT" && "$cust_subj" -eq 0 ]] && \
+        comp_args+=(--subject "$SUBJECT")
+    for f in "${files[@]+"${files[@]}"}"; do
+        comp_args+=(--attach "$f")
+    done
+    for f in "${passthrough[@]+"${passthrough[@]}"}"; do
+        comp_args+=("$f")
+    done
+
+    himalaya ${TAG:+--account "$TAG"} "${comp_args[@]}" --send
+    printf '\n'
+
+    [[ -z "$BODY" ]] || rm -f "$BODY" # sometimes, trap will not work 
 }
 
 #list
@@ -296,7 +443,7 @@ cmd_read(){
     fi
     if [[ $# -eq 0 ]] ; then
         echo "pls: tell me what u wanna read."
-        echo "anmail: may using 'anmail read <ID>' or try 'anmail read --help"
+        echo "anmail: may using '$ME read <ID>' or try '$ME read --help'"
         exit 1
     fi
     himalaya ${TAG:+--account "$TAG"} message read "$@"
@@ -307,6 +454,9 @@ cmd_show(){
     if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
         usage_show
         return
+    elif [[ $# -gt 0 ]]; then
+        echo "pls: $ME show" >&2
+        exit 1
     fi
 
     local config
@@ -317,13 +467,17 @@ cmd_show(){
     fi
 
     local current from tag mark
-    current="$(state_read 2>/dev/null || true)"
+    if current="$(state_read)" && account_exists "$current"; then
+        :
+    else
+        current="$(himalaya_default_tag || true)"
+    fi
 
     printf '%-16s %s\n' "TAG" "FROM"
     while IFS= read -r tag; do
         from="$(himalaya_accounts_header_from "$tag" 2>/dev/null || echo "(no email)")"
         mark=" "
-        [[ "$tag" == "$current" ]] && mark="*"
+        [[ -n "$current" && "$tag" == "$current" ]] && mark="*"
         printf '%s %-14s %s\n' "$mark" "$tag" "$from"
     done < <(himalaya_account_tags)
 }
@@ -336,18 +490,24 @@ cmd_use(){
     #no args, show current
     local current
     if [[ $# -eq 0 ]]; then
-        if current="$(state_read)"; then
+        if current="$(state_read)" && account_exists "$current"; then
             echo "anmail: current account: $current"
+        elif current="$(himalaya_default_tag)"; then
+            echo "anmail: no valid tag selected (or not set)"
+            echo "        using himalaya default: $current"
         else
-            echo "anmail: no account selected (himalaya default will be used)."
+            echo "anmail: no valid tag selected and himalaya has no 'default' account"
         fi
         return
+    elif [[ $# -gt 1 ]]; then
+        echo "anmail: 'use' only take one tag" >&2
+        exit 1
     fi
 
     local tag="$1"
     if ! account_exists "$tag"; then
         echo "anmail: unknown account '$tag'" >&2
-        echo "May try: anmail show" >&2
+        echo "May try: $ME show" >&2
         exit 1
     fi
     state_write "$tag"
@@ -361,6 +521,7 @@ args=()
 while [[ $# -gt 0 ]]; do
     case "$1" in
         -t|--tag)
+            [[ $# -ge 2 ]] || { echo "pls: -t <tag>"; exit 1; }
             TAG="$2"
             shift 2
             ;;
@@ -376,7 +537,12 @@ while [[ $# -gt 0 ]]; do
 done
 
 cmd="${args[0]:-}"
-sub_args=("${args[@]:1}")
+sub_args=()
+if [[ ${#args[@]} -gt 0 ]]; then
+    for ((i = 1; i < ${#args[@]}; ++i)); do
+        sub_args+=("${args[i]}")
+    done
+fi
 
 # some one, skip the check
 case "$cmd" in
@@ -390,24 +556,20 @@ case "$cmd" in
                 ;;
             *)
                 if [[ -z "$TAG" ]]; then
-                    TAG="$(resolve_account)" || {
+                    TAG="$(resolve_account || true)"
+                fi
+                if [[ -n "$TAG" ]] && ! account_exists "$TAG"; then
                         echo "anmail: no accounts found in himalaya config." >&2
+                        echo "May try: $ME show" >&2
                         echo "May check: ~/.config/himalaya/config.toml" >&2
                         exit 1
-                    }
                 fi
- 
-                FROM="$(himalaya_accounts_header_from "$TAG")" || {
-                    echo "anmail: account '$TAG' has no email in config." >&2
-                    echo "May: Check $(himalaya_config_path)" >&2
-                    exit 1
-                }
                 ;;
         esac
         ;;
     *)
         echo "anmail: unknown command '$cmd'" >&2
-        echo "May try: anmail --help" >&2
+        echo "May try: $ME --help" >&2
         exit 1
         ;;
 esac
@@ -415,19 +577,19 @@ esac
 # cmd
 case "$cmd" in
     send)
-        cmd_send "${sub_args[@]}"
+        cmd_send "${sub_args[@]+"${sub_args[@]}"}"
         ;;
     list)
-        cmd_list "${sub_args[@]}"
+        cmd_list "${sub_args[@]+"${sub_args[@]}"}"
         ;;
     read)
-        cmd_read "${sub_args[@]}"
+        cmd_read "${sub_args[@]+"${sub_args[@]}"}"
         ;;
     show)#'|conf|config)'?
-        cmd_show "${sub_args[@]}"
+        cmd_show "${sub_args[@]+"${sub_args[@]}"}"
         ;;
     use)
-        cmd_use "${sub_args[@]}"
+        cmd_use "${sub_args[@]+"${sub_args[@]}"}"
         ;;
     -h|--help)
         usage
@@ -441,7 +603,7 @@ case "$cmd" in
         ;;
     *)
         echo "anmail: unknown command '$cmd'" >&2
-        echo "May try: anmail help" >&2
+        echo "May try: $ME help" >&2
         exit 1
         ;;
 esac
