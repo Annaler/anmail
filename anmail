@@ -406,8 +406,9 @@ cmd_send(){
         "$editor" "${editor_args[@]+"${editor_args[@]}"}" "$BODY"
         #check text
         if ! grep -q '[^[:space:]]' "$BODY"; then
-            echo "why send empty" >&2
-            exit 1
+            local sure
+            read -p 'why send empty, you sure?(y)' sure
+            [[ "$sure" != "y" ]] && exit 1
         fi
     fi
 
